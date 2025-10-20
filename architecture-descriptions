@@ -1,0 +1,54 @@
+1. Design Architecture (GCP)
+Here is the high-level architecture for deploying the service on GCP. It's designed for high availability and scalability, leveraging Google's global network.
+                      
+2. Tech Stack and Design Details (GCP Version)
+a. Underlying Tech Stack & Justification
+* Cloud Provider (GCP):
+    Why?: GCP provides powerful, managed services with a strong global network. Its load balancing is particularly robust, and its IaaS/PaaS offerings are well-suited for this kind of containerized workload.
+* Containerization (Docker):
+    Why?: This remains the same. Docker provides a consistent, portable environment for our Go application. I use a minimal Alpine-based image to ensure security and efficiency. (Note: For a more complex microservices architecture, Google Kubernetes Engine (GKE) would be the next logical step, but for a single service, this VM-based approach is simple and effective).
+* Compute (Compute Engine with Managed Instance Group - MIG):
+    Why?: A MIG is GCP's equivalent of an AWS Auto Scaling Group. It will automatically manage a fleet of our VM instances, handling auto-scaling based on CPU or traffic, performing health checks, and enabling automated rolling updates for deployments. This is essential for handling 10k concurrent users and ensuring high availability.
+* Database (Cloud SQL for PostgreSQL):
+    Why?: Cloud SQL is GCP's fully-managed relational database service. It handles backups, replication, patches, and failover, freeing us from database administration. I use the High Availability (HA) configuration to meet our reliability needs.
+* Load Balancing (Global External HTTP(S) Load Balancer):
+    Why?: This is a premier GCP service. It provides a single global Anycast IP address, integrated SSL certificate management (free, Google-managed certs), and can route traffic to the closest healthy backend. It integrates with Cloud Armor for WAF and DDoS protection.
+* DNS (Cloud DNS):
+    Why?: A high-performance, reliable global DNS service that will map example.com to the static IP address of our Global Load Balancer.
+* Infrastructure as Code (Terraform):
+    Why?: The reasoning is unchanged. Terraform's multi-cloud capability means we can use the same language and structure to define our GCP infrastructure as code.
+
+b. Database Replication (High Availability)
+For the database, I use Cloud SQL's High Availability (HA) configuration. It's conceptually identical to AWS Multi-AZ:
+
+* How it works: When you enable HA, Cloud SQL provisions a primary instance and a standby instance  in a different zone within the same region. All data is written to a regional persistent disk, which is synchronously replicated across both zones.
+* Automatic Failover: If the primary instance becomes unresponsive, Cloud SQL automatically and seamlessly fails over to the standby instance. Because the data is synchronously replicated, there is no data loss. This gives our application a highly available database backend with minimal configuration.
+
+c. Network Subnet Design
+I am designing this network within a custom-mode Virtual Private Cloud (VPC).
+
+* VPC: GCP VPCs are global, but their subnets are regional. I create a custom VPC to have full control over our IP ranges.
+* Application Subnet (e.g., 10.10.1.0/24 in us-central1): A private subnet where our Compute Engine VMs will reside. These instances will not have public IP addresses, making them inaccessible directly from the internet.
+* Database Private Access: I won't connect a subnet directly to the database. Instead, I'll use Private Services Access, which creates a secure peering connection between our VPC and the Google-managed VPC where our Cloud SQL instance lives. This allows our VMs to communicate with the database over private IPs without exposing the database to any external network.
+* NAT Gateway (Cloud NAT): To allow our private VMs to access the internet for things like pulling Docker images or applying patches, I set up Cloud NAT on our VPC.
+
+d. Firewall Rules
+In GCP, I don't attach firewall rules to instances directly like with AWS Security Groups. Instead, I create VPC Firewall Rules for the entire network and use Network Tags to apply them to specific VMs.
+> Tag for App Servers: go-api-server
+> Tag for Database (handled by Private Services Access)
+
+I am define the following rules:
+1. allow-http-from-load-balancer:
+    * Target: The go-api-server tag.
+    * Source: Specific IP ranges used by Google's Load Balancers and health checkers (130.211.0.0/22 and 35.191.0.0/16).
+    * Protocols/Ports: Allow TCP on our application port (e.g., 8080).
+    * Purpose: Allows only the health checker and load balancer to talk to our application.
+2. allow-ssh-from-iap:
+    * Target: The go-api-server tag.
+    * Source: Google's Identity-Aware Proxy IP range (35.235.240.0/20).
+    * Protocols/Ports: Allow TCP on port 22.
+    * Purpose: Allows secure, audited SSH access through the GCP console without exposing SSH to    the public internet. This is a security best practice.
+3. Database Access:
+    * No firewall rule is needed here. The Private Services Access connection automatically handles the secure communication between our VPC and the Cloud SQL instance.
+
+```I believe This setup ensures a secure, layered defense for our application```
